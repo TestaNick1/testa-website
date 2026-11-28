@@ -1,5 +1,8 @@
 # GitHub Pages (Jekyll) settings.
 # src/ holds the readable sources that build.js turns into the site's pages;
-# it is not part of the published site.
+# they and the build tooling are not part of the published site.
 exclude:
   - src
+  - build.js
+  - package.json
+  - package-lock.json
