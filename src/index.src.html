@@ -970,6 +970,7 @@
             <input type="checkbox" id="fconsent" name="consent" required="">
             <label for="fconsent" data-i18n-html="form.consent">Συμφωνώ με την επεξεργασία των στοιχείων μου για σκοπούς επικοινωνίας, σύμφωνα με την <a href="privacy.html" target="_blank" rel="noopener">Πολιτική απορρήτου</a></label>
           </div>
+          <div class="h-captcha" data-captcha="true" data-theme="dark"></div>
           <button type="submit" class="btn btn-primary submit-btn" data-i18n="form.submit">ΑΠΟΣΤΟΛΗ ΜΗΝΥΜΑΤΟΣ</button>
           <p class="form-status" id="formStatus" role="status" aria-live="polite"></p>
         </form>
@@ -1349,6 +1350,14 @@
       de:"Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut oder rufen Sie uns an: +30 210 3469 528.",
       fr:"Une erreur s'est produite. Veuillez réessayer ou appelez-nous au +30 210 3469 528.",
       es:"Algo salió mal. Inténtelo de nuevo o llámenos al +30 210 3469 528."
+    },
+    captchaMsg: {
+      el:"Παρακαλούμε επιβεβαιώστε ότι δεν είστε ρομπότ. Ή γράψτε μας: ",
+      en:"Please confirm that you are not a robot. Or email us: ",
+      it:"Conferma di non essere un robot. Oppure scrivici: ",
+      de:"Bitte bestätigen Sie, dass Sie kein Roboter sind. Oder schreiben Sie uns: ",
+      fr:"Veuillez confirmer que vous n'êtes pas un robot. Ou écrivez-nous : ",
+      es:"Confirma que no eres un robot. O escríbenos: "
     }
   };
 
@@ -1571,12 +1580,36 @@
   var consentCheckbox = document.getElementById('fconsent');
   var submitBtn = contactForm.querySelector('.submit-btn');
   function updateSubmitState(){ submitBtn.disabled = !consentCheckbox.checked; }
+  // Web3Forms' script (which then loads hCaptcha into .h-captcha) is fetched
+  // only once consent is given, so nothing third-party loads before that.
+  var captchaScriptLoaded = false;
+  var captchaBox = contactForm.querySelector('.h-captcha');
+  function loadCaptchaScript(){
+    if (captchaScriptLoaded || !consentCheckbox.checked) return;
+    captchaScriptLoaded = true;
+    // The normal widget is 302px wide; where it does not fit (small phones)
+    // the compact one is used, so the form does not widen past the screen.
+    if (captchaBox.clientWidth < 302) captchaBox.setAttribute('data-size', 'compact');
+    var s = document.createElement('script');
+    s.src = 'https://web3forms.com/client/script.js';
+    s.async = true;
+    s.defer = true;
+    document.body.appendChild(s);
+  }
+  function resetCaptcha(){ if (window.hcaptcha) window.hcaptcha.reset(); }
   consentCheckbox.addEventListener('change', updateSubmitState);
+  consentCheckbox.addEventListener('change', loadCaptchaScript);
   updateSubmitState();
+  loadCaptchaScript();
   contactForm.addEventListener('submit', function(e){
     e.preventDefault();
     if (!consentCheckbox.checked) { updateSubmitState(); return; }
     var L = currentLang;
+    var captchaField = contactForm.querySelector('[name="h-captcha-response"]');
+    if (!captchaField || !captchaField.value) {
+      formStatus.textContent = JS_STR.captchaMsg[L] + CONTACT_EMAIL;
+      return;
+    }
     var name = document.getElementById('fname').value.trim();
     var formData = new FormData(contactForm);
     formData.set('subject', JS_STR.subjectPrefix[L] + name);
@@ -1589,6 +1622,7 @@
       body: formData
     }).then(function(res){ return res.json(); }).then(function(data){
       submitBtn.disabled = false;
+      resetCaptcha();
       if (data.success) {
         formStatus.textContent = JS_STR.successMsg[L];
         contactForm.reset();
@@ -1598,6 +1632,7 @@
       }
     }).catch(function(){
       submitBtn.disabled = false;
+      resetCaptcha();
       formStatus.textContent = JS_STR.errorMsg[L];
     });
   });

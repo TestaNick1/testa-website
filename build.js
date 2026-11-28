@@ -19,7 +19,8 @@
  * Production build (default): inline JS and protect.js obfuscated, <style>
  * minified, JSON-LD whitespace removed, HTML whitespace collapsed. The very last
  * step adds a Content-Security-Policy <meta> whose script-src lists the sha256
- * of each inline <script> exactly as written to disk.
+ * of each inline <script> exactly as written to disk. The home pages' CSP also
+ * allows the contact form's hCaptcha (CONTACT_FORM_CSP); the other pages' does not.
  *
  * Run: node build.js          production build
  *      node build.js --dev    same pages without obfuscation/minification, for
@@ -66,15 +67,29 @@ const PROTECT_OUTPUT = 'protect.js';           // in the site root
 const PROTECT_SCRIPT_SRC = '/protect.js?v=1';  // bump ?v= when protect.js changes
 const REFERRER_POLICY = 'strict-origin-when-cross-origin';
 
-function contentSecurityPolicy(scriptHashes) {
+// Extra sources for the pages with the contact form (the 6 home pages): the
+// Web3Forms client script, and the hCaptcha widget it loads. hCaptcha's own list:
+// https://docs.hcaptcha.com/#content-security-policy-settings (no specific
+// subdomains, because its asset hosts change).
+const HCAPTCHA_SOURCES = ' https://hcaptcha.com https://*.hcaptcha.com';
+const CONTACT_FORM_CSP = {
+  script: ' https://web3forms.com' + HCAPTCHA_SOURCES,
+  style: HCAPTCHA_SOURCES,
+  connect: HCAPTCHA_SOURCES,
+  frame: HCAPTCHA_SOURCES
+};
+const NO_EXTRA_CSP = { script: '', style: '', connect: '', frame: '' };
+
+function contentSecurityPolicy(scriptHashes, contactForm) {
+  const extra = contactForm ? CONTACT_FORM_CSP : NO_EXTRA_CSP;
   return [
     "default-src 'self'",
-    "script-src 'self'" + scriptHashes.map((h) => ` 'sha256-${h}'`).join(''),
-    "style-src 'self' 'unsafe-inline'",
+    "script-src 'self'" + extra.script + scriptHashes.map((h) => ` 'sha256-${h}'`).join(''),
+    "style-src 'self' 'unsafe-inline'" + extra.style,
     "img-src 'self'",
     "font-src 'self'",
-    'connect-src https://api.web3forms.com',
-    'frame-src https://maps.google.com https://www.google.com',
+    'connect-src https://api.web3forms.com' + extra.connect,
+    'frame-src https://maps.google.com https://www.google.com' + extra.frame,
     "form-action 'self' https://api.web3forms.com",
     "base-uri 'self'",
     "object-src 'none'"
@@ -405,20 +420,20 @@ function sha256(text) {
 
 // Last step: hash the inline scripts as they are in the final text and put
 // the CSP <meta> right after <meta charset>. Nothing changes the page afterwards.
-function addCsp(html, label, readable) {
+function addCsp(html, label, readable, contactForm) {
   const executable = inlineScripts(html).filter((s) => !isJsonLdAttrs(s.attrs));
   const hashes = executable.map((s) => sha256(s.body));
   const charset = /<meta charset="utf-8">/i.exec(html);
   if (!charset) throw new Error(`[${label}] <meta charset="UTF-8"> not found`);
   const at = charset.index + charset[0].length;
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(hashes)}">`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(hashes, contactForm)}">`;
   const out = html.slice(0, at) + (readable ? '\n' : '') + meta + html.slice(at);
 
   // Re-parse the final page the way a browser would and confirm the hashes.
   const doc = new JSDOM(out).window.document;
   const cspMeta = doc.querySelector('meta[http-equiv="Content-Security-Policy"]');
   const parsed = [...doc.querySelectorAll('script:not([src])')].filter((s) => scriptType(s) !== 'application/ld+json');
-  if (!cspMeta || cspMeta.getAttribute('content') !== contentSecurityPolicy(hashes)) {
+  if (!cspMeta || cspMeta.getAttribute('content') !== contentSecurityPolicy(hashes, contactForm)) {
     throw new Error(`[${label}] CSP meta not found after insertion`);
   }
   if (parsed.length !== hashes.length || parsed.some((s, i) => sha256(s.textContent) !== hashes[i])) {
@@ -428,7 +443,8 @@ function addCsp(html, label, readable) {
 }
 
 // stringArrayThreshold === null: readable page (no obfuscation/minification).
-async function finishPage(doc, label, stringArrayThreshold) {
+// contactForm: the page has the contact form (adds CONTACT_FORM_CSP).
+async function finishPage(doc, label, stringArrayThreshold, contactForm) {
   const readable = stringArrayThreshold === null;
   doc.querySelectorAll('script:not([src])').forEach((s) => {
     const type = scriptType(s);
@@ -469,7 +485,7 @@ async function finishPage(doc, label, stringArrayThreshold) {
   if (parts.length !== 2) throw new Error(`[${label}] expected one protect.js tag, found ${parts.length - 1}`);
   html = parts.join(`<script src="${PROTECT_SCRIPT_SRC}" defer></script>`);
 
-  return addCsp(html, label, readable);
+  return addCsp(html, label, readable, contactForm);
 }
 
 // The minified page must have the same elements, in the same order, with the
@@ -503,12 +519,12 @@ function serialize(doc) {
 // The size limit is measured against the plain page: rendered from the source
 // without the build's head tags and without minification, i.e. the page as the
 // site served it before obfuscation was added.
-async function buildPage(makeDoc, label) {
+async function buildPage(makeDoc, label, contactForm) {
   const plainBytes = Buffer.byteLength(serialize(makeDoc()));
   const withHead = () => { const doc = makeDoc(); addSharedHead(doc, label); return doc; };
-  if (DEV) return { ...(await finishPage(withHead(), label, null)), plainBytes, threshold: '-' };
+  if (DEV) return { ...(await finishPage(withHead(), label, null, contactForm)), plainBytes, threshold: '-' };
   for (const threshold of STRING_ARRAY_THRESHOLDS) {
-    const built = await finishPage(withHead(), label, threshold);
+    const built = await finishPage(withHead(), label, threshold, contactForm);
     if (Buffer.byteLength(built.html) <= plainBytes * MAX_GROWTH) {
       return { ...built, plainBytes, threshold };
     }
@@ -552,14 +568,14 @@ async function main() {
       const rendered = renderHome(sourceHtml, I18N, lang);
       counts = rendered.counts;
       return rendered.doc;
-    }, out);
+    }, out, true);
     writeOutput(out, built.html);
     report.push(reportRow(out, built, counts));
   }
 
   for (const [srcRel, out] of STATIC_PAGES) {
     const source = readSource(srcRel);
-    const built = await buildPage(() => new JSDOM(source).window.document, out);
+    const built = await buildPage(() => new JSDOM(source).window.document, out, false);
     writeOutput(out, built.html);
     report.push(reportRow(out, built));
   }
